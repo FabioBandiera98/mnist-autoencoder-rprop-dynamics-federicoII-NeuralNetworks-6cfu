@@ -156,7 +156,12 @@ def load_campaign(run_id: str) -> tuple[dict, list[dict]]:
     return manifest, summaries
 
 
-def aggregate(run_id: str, manifest: dict, summaries: list[dict], inputs_match: bool) -> list[dict]:
+def aggregate(
+    run_id: str,
+    manifest: dict,
+    summaries: list[dict],
+    input_matches: dict[str, bool],
+) -> list[dict]:
     """Calcola media e deviazione standard dei cinque seed per ogni input."""
     device = manifest["environment"]["device"]
     gpu_name = manifest["environment"].get("gpu_name") or "CPU"
@@ -188,7 +193,7 @@ def aggregate(run_id: str, manifest: dict, summaries: list[dict], inputs_match: 
                 "test_loss_std": statistics.stdev(losses),
                 "training_seconds_mean": statistics.mean(training_times),
                 "training_seconds_std": statistics.stdev(training_times),
-                "same_inputs_across_campaigns": inputs_match,
+                "same_inputs_across_campaigns": input_matches[representation],
             }
         )
 
@@ -207,15 +212,28 @@ def main() -> None:
     if comparable_protocol(manifest_a["protocol"]) != comparable_protocol(manifest_b["protocol"]):
         raise ValueError("Le campagne hanno protocolli diversi: non sono confrontabili direttamente.")
 
-    # Hash uguali confermano stesso split e stessi valori delle feature, non solo nomi uguali.
-    inputs_match = manifest_a["inputs"]["input_sha256"] == manifest_b["inputs"]["input_sha256"]
-    if inputs_match:
-        print("OK: split MNIST e matrici di feature sono identici tra i PC.")
-    else:
-        print("ATTENZIONE: split o feature differiscono; i risultati restano separati e non vanno aggregati tra PC.")
+    # La baseline raw dipende dallo split, mentre ogni input latente ha il proprio hash.
+    dataset_matches = manifest_a["inputs"]["dataset_sha256"] == manifest_b["inputs"]["dataset_sha256"]
+    input_matches = {"raw": dataset_matches}
+    for hidden_size in (25, 50, 75, 100, 125):
+        input_matches[f"m{hidden_size}"] = (
+            dataset_matches
+            and manifest_a["inputs"]["feature_sha256"].get(str(hidden_size))
+            == manifest_b["inputs"]["feature_sha256"].get(str(hidden_size))
+        )
 
-    rows = aggregate(args.run_id_a, manifest_a, summaries_a, inputs_match)
-    rows.extend(aggregate(args.run_id_b, manifest_b, summaries_b, inputs_match))
+    if dataset_matches:
+        print("OK: i due PC hanno usato lo stesso split MNIST.")
+    else:
+        print("ATTENZIONE: gli split MNIST differiscono; non confrontare direttamente i risultati.")
+    different_features = [name for name, same in input_matches.items() if name != "raw" and not same]
+    if different_features:
+        print(f"ATTENZIONE: feature diverse per {', '.join(different_features)}; confrontarle separatamente.")
+    else:
+        print("OK: le matrici di feature latenti coincidono tra i PC.")
+
+    rows = aggregate(args.run_id_a, manifest_a, summaries_a, input_matches)
+    rows.extend(aggregate(args.run_id_b, manifest_b, summaries_b, input_matches))
 
     # Salva 12 righe: sei rappresentazioni per ciascuna macchina, senza fondere i seed fra PC.
     output_path = CAMPAIGNS_DIR / "combined_comparison.csv"
