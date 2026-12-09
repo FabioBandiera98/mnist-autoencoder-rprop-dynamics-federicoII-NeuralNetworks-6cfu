@@ -5,6 +5,8 @@ data/
 samples.png
 fix_torch.bat
 fix_torch.log
+runlog.txt
+*.zip
 
 # Python
 __pycache__/
